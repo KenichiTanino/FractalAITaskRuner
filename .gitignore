@@ -1,0 +1,9 @@
+fractal-runner
+env.toml
+agy-settings.json
+work/
+tasks/
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+web/tsconfig.tsbuildinfo
