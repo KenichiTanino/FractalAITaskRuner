@@ -435,6 +435,11 @@ func (d *Dispatcher) SubmitAnswer(nodeID, answer string) error {
 	return tree.WriteAnswer(nodeDir, answer)
 }
 
+func (d *Dispatcher) UpdateGoal(nodeID, goal string) error {
+	nodeDir := filepath.Join(d.tasksRoot, filepath.FromSlash(nodeID))
+	return tree.UpdateGoal(nodeDir, strings.TrimSpace(goal))
+}
+
 func (d *Dispatcher) appendChat(nodeDir, role, body string) error {
 	d.chatMu.Lock()
 	defer d.chatMu.Unlock()

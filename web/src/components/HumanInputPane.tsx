@@ -2,16 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Check,
+  CheckCircle2,
   GitBranch,
+  History,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
   Minimize2,
   Pause,
+  Pencil,
   Play,
   Plus,
   Send,
   User,
+  X,
 } from 'lucide-react';
 import { AddChildTaskPayload, NodeRole, TaskNode } from '../types';
 
@@ -57,6 +62,7 @@ interface HumanInputPaneProps {
   onToggleMaximize: () => void;
   onOpenNewRoot: () => void;
   onSubmitAnswer: (nodeId: string, answer: string) => Promise<void>;
+  onUpdateGoal: (nodeId: string, goal: string) => Promise<void>;
   onSendChat: (nodeId: string, message: string) => Promise<void>;
   onTogglePause: (nodeId: string, pause: boolean) => Promise<void>;
   onAddChild: (payload: AddChildTaskPayload) => Promise<void>;
@@ -69,6 +75,7 @@ export function HumanInputPane({
   onToggleMaximize,
   onOpenNewRoot,
   onSubmitAnswer,
+  onUpdateGoal,
   onSendChat,
   onTogglePause,
   onAddChild,
@@ -79,11 +86,47 @@ export function HumanInputPane({
   const [childRole, setChildRole] = useState<NodeRole>('coding');
   const [childGoal, setChildGoal] = useState('');
   const [busy, setBusy] = useState(false);
+  const [isEditingGoal, setIsEditingGoal] = useState(false);
+  const [goalDraft, setGoalDraft] = useState('');
+  const [savingGoal, setSavingGoal] = useState(false);
+  const [goalError, setGoalError] = useState<string | null>(null);
   const [chatNotice, setChatNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const chatEntries = useMemo(() => parseChatMarkdown(node?.chatHistory), [node?.chatHistory]);
+
+  useEffect(() => {
+    setIsEditingGoal(false);
+    setGoalDraft('');
+    setGoalError(null);
+  }, [node?.id]);
+
+  const startEditGoal = () => {
+    if (!node) return;
+    setGoalDraft(node.goal ?? '');
+    setGoalError(null);
+    setIsEditingGoal(true);
+  };
+
+  const cancelEditGoal = () => {
+    setIsEditingGoal(false);
+    setGoalError(null);
+  };
+
+  const saveGoal = async () => {
+    if (!node || savingGoal) return;
+    setSavingGoal(true);
+    setGoalError(null);
+    try {
+      await onUpdateGoal(node.id, goalDraft.trim());
+      setIsEditingGoal(false);
+    } catch (err) {
+      setGoalError(err instanceof Error ? err.message : 'Goal の保存に失敗しました。');
+    } finally {
+      setSavingGoal(false);
+    }
+  };
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -227,9 +270,77 @@ export function HumanInputPane({
                 </div>
               </div>
 
-              <p className="rounded bg-slate-950/80 px-2.5 py-2 text-slate-300 leading-relaxed">
-                {node.goal}
-              </p>
+              {isEditingGoal ? (
+                <div className="space-y-1.5">
+                  <textarea
+                    rows={3}
+                    autoFocus
+                    value={goalDraft}
+                    onChange={(e) => setGoalDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void saveGoal();
+                      } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        cancelEditGoal();
+                      }
+                    }}
+                    placeholder="タスクの Goal を入力..."
+                    className="w-full resize-y rounded border border-sky-500/60 bg-slate-950 px-2.5 py-2 text-slate-100 placeholder-slate-500 leading-relaxed focus:border-sky-400 focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-500">
+                      Ctrl+Enter で保存 / Esc でキャンセル
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={savingGoal}
+                        onClick={cancelEditGoal}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+                      >
+                        <X className="h-3 w-3" /> キャンセル
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingGoal}
+                        onClick={() => void saveGoal()}
+                        className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 font-mono text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                      >
+                        <Check className="h-3 w-3" /> 保存
+                      </button>
+                    </div>
+                  </div>
+                  {goalError && (
+                    <p className="font-mono text-[11px] text-rose-400 break-all">{goalError}</p>
+                  )}
+                </div>
+              ) : (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  title="クリックして Goal を編集"
+                  onClick={startEditGoal}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      startEditGoal();
+                    }
+                  }}
+                  className="group flex cursor-pointer items-start justify-between gap-2 rounded bg-slate-950/80 px-2.5 py-2 text-slate-300 leading-relaxed transition hover:bg-slate-950 hover:ring-1 hover:ring-slate-700"
+                >
+                  <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                    {node.goal || (
+                      <span className="text-slate-500">Goal 未設定（クリックして入力）</span>
+                    )}
+                  </p>
+                  <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-slate-500 transition group-hover:bg-slate-800 group-hover:text-sky-300">
+                    <Pencil className="h-3 w-3" />
+                    編集
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* WAITING_HUMAN.md section */}
@@ -264,6 +375,37 @@ export function HumanInputPane({
                   </button>
                 </div>
               </form>
+            )}
+
+            {/* summary.md (shown right below Goal / WAITING_HUMAN for immediate visibility) */}
+            {node.summary && (
+              <details
+                key={`summary-${node.id}`}
+                open
+                className={`group rounded-lg border p-3 ${
+                  node.status === 'DONE'
+                    ? 'border-emerald-500/35 bg-emerald-500/5'
+                    : 'border-sky-500/30 bg-sky-500/5'
+                }`}
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-mono text-[11px] font-semibold">
+                  <span
+                    className={`inline-flex items-center gap-1.5 ${
+                      node.status === 'DONE' ? 'text-emerald-300' : 'text-sky-300'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    summary.md
+                  </span>
+                  <span className="text-[10px] font-normal text-slate-400">
+                    <span className="group-open:hidden">開く</span>
+                    <span className="hidden group-open:inline">折りたたむ</span>
+                  </span>
+                </summary>
+                <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded bg-slate-950/90 p-2 font-mono text-[11px] text-slate-200 leading-relaxed">
+                  {node.summary}
+                </pre>
+              </details>
             )}
 
             {/* Chat (CHAT.md) */}
@@ -400,30 +542,26 @@ export function HumanInputPane({
               />
             </form>
 
-            {/* context_history.md / summary.md */}
-            {(node.contextHistory || node.summary) && (
-              <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-3 space-y-2">
-                {node.summary && (
-                  <div>
-                    <div className="mb-1 font-mono text-[11px] font-semibold text-sky-400">
-                      summary.md
-                    </div>
-                    <pre className="whitespace-pre-wrap rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-300">
-                      {node.summary}
-                    </pre>
-                  </div>
-                )}
-                {node.contextHistory && (
-                  <div>
-                    <div className="mb-1 font-mono text-[11px] font-semibold text-slate-400">
-                      context_history.md (SSOT)
-                    </div>
-                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-300">
-                      {node.contextHistory}
-                    </pre>
-                  </div>
-                )}
-              </div>
+            {/* context_history.md (SSOT) */}
+            {node.contextHistory && (
+              <details
+                key={`history-${node.id}`}
+                className="group rounded-lg border border-slate-800 bg-slate-900/40 p-3"
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-mono text-[11px] font-semibold text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <History className="h-3.5 w-3.5 shrink-0" />
+                    context_history.md (SSOT)
+                  </span>
+                  <span className="text-[10px] font-normal text-slate-500">
+                    <span className="group-open:hidden">開く</span>
+                    <span className="hidden group-open:inline">折りたたむ</span>
+                  </span>
+                </summary>
+                <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-300">
+                  {node.contextHistory}
+                </pre>
+              </details>
             )}
           </>
         )}

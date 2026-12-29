@@ -81,3 +81,32 @@ func TestScanTree_EmptyReturnsNonNilSlice(t *testing.T) {
 		t.Fatalf("expected 0 nodes, got %d", len(nodes))
 	}
 }
+
+func TestUpdateGoal_PreservesOtherFields(t *testing.T) {
+	dir := t.TempDir()
+	if err := CreateNode(dir, TaskConfig{
+		Role:          "planner",
+		ExecutionMode: "sequential",
+		Git:           GitConfig{RepoPath: "/tmp/repo", BaseBranch: "main"},
+		Environment:   EnvironmentConfig{Mode: EnvIsolated},
+		Spec:          SpecConfig{Goal: "初期ゴール"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := "更新後のゴール\n2行目の説明 \"引用\""
+	if err := UpdateGoal(dir, want); err != nil {
+		t.Fatalf("UpdateGoal failed: %v", err)
+	}
+
+	got, err := LoadTaskConfig(filepath.Join(dir, "task.toml"))
+	if err != nil {
+		t.Fatalf("LoadTaskConfig failed: %v", err)
+	}
+	if got.Spec.Goal != want {
+		t.Errorf("goal mismatch: got %q, want %q", got.Spec.Goal, want)
+	}
+	if got.Role != "planner" || got.ExecutionMode != "sequential" || got.Git.RepoPath != "/tmp/repo" {
+		t.Errorf("other fields were altered: %+v", got)
+	}
+}

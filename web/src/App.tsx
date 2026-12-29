@@ -6,6 +6,7 @@ import {
   sendChatMessage,
   submitHumanAnswer,
   togglePauseSubtree,
+  updateNodeGoal,
 } from './api/client';
 import { ConsolePane } from './components/ConsolePane';
 import { HeaderBar } from './components/HeaderBar';
@@ -195,6 +196,10 @@ export function App() {
                     onOpenNewRoot={() => setIsNewRootOpen(true)}
                     onSubmitAnswer={async (id, ans) => {
                       await submitHumanAnswer(id, ans);
+                      await refreshTree();
+                    }}
+                    onUpdateGoal={async (id, goal) => {
+                      await updateNodeGoal(id, goal);
                       await refreshTree();
                     }}
                     onSendChat={async (id, message) => {

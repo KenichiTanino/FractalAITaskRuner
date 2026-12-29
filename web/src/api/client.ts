@@ -175,6 +175,31 @@ export async function submitHumanAnswer(nodeId: string, answer: string): Promise
   };
 }
 
+export async function updateNodeGoal(nodeId: string, goal: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/goal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal }),
+    });
+  } catch {
+    // fallback in preview mock mode when Go backend is not running
+    mockState = {
+      ...mockState,
+      roots: updateNodeInTree(mockState.roots, nodeId, (node) => ({
+        ...node,
+        goal,
+      })),
+    };
+    return;
+  }
+  if (!res.ok) {
+    const msg = (await res.text()).trim();
+    throw new Error(msg || `Goal の更新に失敗しました (${res.status})`);
+  }
+}
+
 export async function sendChatMessage(nodeId: string, message: string): Promise<void> {
   let res: Response;
   try {

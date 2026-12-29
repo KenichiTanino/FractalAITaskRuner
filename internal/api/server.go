@@ -127,6 +127,25 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
+	case strings.HasSuffix(trimmed, "/goal") && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+		nodeID, err := unescapeNodeID(strings.TrimSuffix(trimmed, "/goal"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			Goal string `json:"goal"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.dispatcher.UpdateGoal(nodeID, req.Goal); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+
 	case strings.HasSuffix(trimmed, "/chat") && r.Method == http.MethodPost:
 		nodeID, err := unescapeNodeID(strings.TrimSuffix(trimmed, "/chat"))
 		if err != nil {

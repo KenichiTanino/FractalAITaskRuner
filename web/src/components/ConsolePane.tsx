@@ -1,17 +1,58 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
+  ClipboardCopy,
+  ClipboardPaste,
   FileDiff,
   Hand,
   Maximize2,
   Minimize2,
   RotateCcw,
   TerminalSquare,
+  TextSelect,
 } from 'lucide-react';
 import { TaskNode } from '../types';
 import { fetchGitDiff, setTakeOverMode } from '../api/client';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback to execCommand below.
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function readTextFromClipboard(): Promise<string | null> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+      return await navigator.clipboard.readText();
+    }
+  } catch {
+    // Clipboard API may be unavailable or denied outside secure contexts.
+  }
+  return null;
+}
 
 interface ConsolePaneProps {
   node: TaskNode | null;
@@ -34,13 +75,39 @@ export function ConsolePane({
   const [sessionEpoch, setSessionEpoch] = useState(0);
   const [diffText, setDiffText] = useState('');
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+  } | null>(null);
+  const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
 
   const termContainerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const takeOverRef = useRef(takeOver);
+  const noticeTimerRef = useRef<number | null>(null);
   takeOverRef.current = takeOver;
+
+  const showClipboardNotice = useCallback((msg: string) => {
+    setClipboardNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setClipboardNotice(null);
+      noticeTimerRef.current = null;
+    }, 2500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
 
   // Reset Take Over state when switching selected node
   useEffect(() => {
@@ -77,6 +144,73 @@ export function ConsolePane({
       }
     });
 
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+      const key = ev.key.toLowerCase();
+
+      // Copy: Ctrl+Shift+C, Cmd+C, or Ctrl+C when text is selected.
+      const isCopyCombo =
+        (ev.ctrlKey && ev.shiftKey && !ev.altKey && key === 'c') ||
+        (ev.metaKey && !ev.ctrlKey && !ev.altKey && key === 'c') ||
+        (ev.ctrlKey &&
+          !ev.shiftKey &&
+          !ev.altKey &&
+          !ev.metaKey &&
+          key === 'c' &&
+          term.hasSelection());
+
+      if (isCopyCombo) {
+        const sel = term.getSelection();
+        if (sel) {
+          ev.preventDefault();
+          void copyTextToClipboard(sel).then((ok) => {
+            showClipboardNotice(ok ? 'コピーしました' : 'コピーに失敗しました');
+          });
+        }
+        return false;
+      }
+
+      // Paste: let browser fire native paste event for Ctrl+V / Cmd+V (works on non-HTTPS too).
+      if (
+        (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && key === 'v') ||
+        (ev.metaKey && !ev.ctrlKey && !ev.altKey && key === 'v')
+      ) {
+        return false;
+      }
+
+      // Paste: Ctrl+Shift+V reads via Clipboard API (some browsers do not fire paste event).
+      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && key === 'v') {
+        ev.preventDefault();
+        if (!takeOverRef.current) {
+          showClipboardNotice('Take Over 中のみ貼り付けできます');
+          return false;
+        }
+        void readTextFromClipboard().then((text) => {
+          if (text === null) {
+            showClipboardNotice('貼り付け権限がありません。Ctrl+V を使用してください');
+            return;
+          }
+          if (text) {
+            term.paste(text);
+          }
+        });
+        return false;
+      }
+
+      return true;
+    });
+
+    const containerEl = termContainerRef.current;
+    const handleNativeCopy = (e: ClipboardEvent) => {
+      if (!term.hasSelection()) return;
+      const sel = term.getSelection();
+      if (!sel || !e.clipboardData) return;
+      e.clipboardData.setData('text/plain', sel);
+      e.preventDefault();
+      showClipboardNotice('コピーしました');
+    };
+    containerEl.addEventListener('copy', handleNativeCopy);
+
     const observer = new ResizeObserver(() => {
       try {
         fitAddon.fit();
@@ -84,16 +218,34 @@ export function ConsolePane({
         // ignore resize errors while hidden
       }
     });
-    observer.observe(termContainerRef.current);
+    observer.observe(containerEl);
 
     return () => {
+      containerEl.removeEventListener('copy', handleNativeCopy);
       disposable.dispose();
       observer.disconnect();
       term.dispose();
       termRef.current = null;
       fitAddonRef.current = null;
     };
-  }, []);
+  }, [showClipboardNotice]);
+
+  // Dismiss context menu on outside click, Escape, or resize
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [contextMenu]);
 
   // Refit terminal when switching back to console tab
   useEffect(() => {
@@ -195,6 +347,48 @@ export function ConsolePane({
     }
   };
 
+  const handleCopySelection = async () => {
+    setContextMenu(null);
+    const term = termRef.current;
+    if (!term) return;
+    const sel = term.getSelection();
+    if (!sel) {
+      showClipboardNotice('コピーするテキストを選択してください');
+      return;
+    }
+    const ok = await copyTextToClipboard(sel);
+    showClipboardNotice(ok ? 'コピーしました' : 'コピーに失敗しました');
+    term.focus();
+  };
+
+  const handlePasteClipboard = async () => {
+    setContextMenu(null);
+    const term = termRef.current;
+    if (!term) return;
+    if (!takeOverRef.current) {
+      showClipboardNotice('Take Over 中のみ貼り付けできます');
+      return;
+    }
+    const text = await readTextFromClipboard();
+    if (text === null) {
+      showClipboardNotice('貼り付け権限がありません。Ctrl+V を使用してください');
+      term.focus();
+      return;
+    }
+    if (text) {
+      term.paste(text);
+    }
+    term.focus();
+  };
+
+  const handleSelectAll = () => {
+    setContextMenu(null);
+    const term = termRef.current;
+    if (!term) return;
+    term.selectAll();
+    term.focus();
+  };
+
   return (
     <section className="flex h-full min-h-0 flex-col bg-slate-950">
       <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-2">
@@ -290,8 +484,63 @@ export function ConsolePane({
       <div className="relative min-h-0 flex-1 bg-slate-950">
         <div
           ref={termContainerRef}
+          onContextMenu={(e) => {
+            if (activeTab !== 'console') return;
+            e.preventDefault();
+            const menuW = 160;
+            const menuH = 112;
+            const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+            const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+            setContextMenu({
+              x: Math.max(8, x),
+              y: Math.max(8, y),
+              hasSelection: termRef.current?.hasSelection() ?? false,
+            });
+          }}
           className={`h-full w-full p-2 ${activeTab === 'console' ? 'block' : 'hidden'}`}
         />
+
+        {clipboardNotice && activeTab === 'console' && (
+          <div className="pointer-events-none absolute bottom-3 right-3 rounded border border-slate-700 bg-slate-900/95 px-2.5 py-1 font-mono text-[11px] text-slate-200 shadow-lg">
+            {clipboardNotice}
+          </div>
+        )}
+
+        {contextMenu && activeTab === 'console' && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="fixed z-50 w-40 rounded-md border border-slate-700 bg-slate-900 py-1 font-mono text-xs text-slate-200 shadow-xl"
+          >
+            <button
+              type="button"
+              disabled={!contextMenu.hasSelection}
+              onClick={() => void handleCopySelection()}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ClipboardCopy className="h-3.5 w-3.5 text-sky-400" />
+              コピー
+            </button>
+            <button
+              type="button"
+              disabled={!takeOver}
+              onClick={() => void handlePasteClipboard()}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5 text-emerald-400" />
+              貼り付け
+            </button>
+            <div className="my-1 border-t border-slate-800" />
+            <button
+              type="button"
+              onClick={handleSelectAll}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-800"
+            >
+              <TextSelect className="h-3.5 w-3.5 text-slate-400" />
+              すべて選択
+            </button>
+          </div>
+        )}
 
         {activeTab === 'diff' && (
           <div className="h-full overflow-auto p-3 font-mono text-xs leading-5">

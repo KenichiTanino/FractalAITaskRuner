@@ -303,6 +303,77 @@ func SetPause(nodeDir string, pause bool) error {
 	return err
 }
 
+// UpdateGoal updates [spec].goal in task.toml while preserving all other sections and comments.
+func UpdateGoal(nodeDir, goal string) error {
+	cfgPath := filepath.Join(nodeDir, "task.toml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return fmt.Errorf("read task config %s: %w", cfgPath, err)
+	}
+	updated := replaceTOMLSpecGoal(string(data), goal)
+	if err := os.WriteFile(cfgPath, []byte(updated), 0o644); err != nil {
+		return fmt.Errorf("write task config %s: %w", cfgPath, err)
+	}
+	return nil
+}
+
+func replaceTOMLSpecGoal(content, goal string) string {
+	eol := "\n"
+	if strings.Contains(content, "\r\n") {
+		eol = "\r\n"
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	goalLine := fmt.Sprintf("goal = %q", goal)
+
+	inSpec := false
+	specHeaderIdx := -1
+	replaced := false
+
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(stripComment(line))
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			if sec == "spec" {
+				inSpec = true
+				specHeaderIdx = i
+			} else {
+				inSpec = false
+			}
+			continue
+		}
+		if inSpec && trimmed != "" {
+			if key, _, ok := strings.Cut(trimmed, "="); ok && strings.TrimSpace(key) == "goal" {
+				lines[i] = goalLine
+				replaced = true
+				break
+			}
+		}
+	}
+
+	if !replaced {
+		if specHeaderIdx >= 0 {
+			insertAt := specHeaderIdx + 1
+			out := make([]string, 0, len(lines)+1)
+			out = append(out, lines[:insertAt]...)
+			out = append(out, goalLine)
+			out = append(out, lines[insertAt:]...)
+			lines = out
+		} else {
+			// Trim trailing empty lines before appending [spec]
+			for len(lines) > 0 && lines[len(lines)-1] == "" {
+				lines = lines[:len(lines)-1]
+			}
+			if len(lines) > 0 {
+				lines = append(lines, "")
+			}
+			lines = append(lines, "[spec]", goalLine, "")
+		}
+	}
+
+	return strings.Join(lines, eol)
+}
+
 // MarkDone writes summary.md (if provided) and creates the DONE marker file.
 func MarkDone(nodeDir, summary string) error {
 	if strings.TrimSpace(summary) != "" {
