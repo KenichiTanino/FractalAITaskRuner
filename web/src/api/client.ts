@@ -4,6 +4,7 @@ import {
   NodeStatus,
   TaskNode,
   TreeSnapshot,
+  UpdateNodeRepoPayload,
 } from '../types';
 
 const INITIAL_MOCK_SNAPSHOT: TreeSnapshot = {
@@ -299,35 +300,110 @@ export async function createRepository(repoPath: string, baseBranch: string): Pr
   return data.repoPath;
 }
 
-export async function createRootTask(payload: CreateRootTaskPayload): Promise<void> {
+export async function cloneRepository(
+  repoUrl: string,
+  repoPath: string,
+  baseBranch: string,
+  taskName: string
+): Promise<{ repoPath: string; baseBranch: string }> {
+  let res: Response;
   try {
-    const res = await fetch('/api/roots', {
+    res = await fetch('/api/repos/clone', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoUrl, repoPath, baseBranch, taskName }),
+    });
+  } catch {
+    return { repoPath: repoPath || `./work/${taskName}`, baseBranch: baseBranch || 'main' };
+  }
+  if (!res.ok) {
+    const msg = (await res.text()).trim();
+    throw new Error(msg || `リポジトリの clone に失敗しました (${res.status})`);
+  }
+  const data = (await res.json()) as { repoPath: string; baseBranch: string };
+  return { repoPath: data.repoPath, baseBranch: data.baseBranch };
+}
+
+export async function updateNodeRepo(
+  nodeId: string,
+  payload: UpdateNodeRepoPayload
+): Promise<{ repoUrl: string; repoPath: string; baseBranch: string }> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/repo`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (res.ok) return;
   } catch {
-    // fallback
+    const nextPath = payload.repoPath || (payload.clone ? `./work/${nodeId}` : '');
+    mockState = {
+      ...mockState,
+      roots: updateNodeInTree(mockState.roots, nodeId, (node) => ({
+        ...node,
+        repoUrl: payload.repoUrl,
+        repoPath: nextPath,
+        baseBranch: payload.baseBranch,
+      })),
+    };
+    return {
+      repoUrl: payload.repoUrl,
+      repoPath: nextPath,
+      baseBranch: payload.baseBranch,
+    };
   }
-  const id = payload.name.trim() || `root-${Date.now()}`;
-  mockState = {
-    ...mockState,
-    roots: [
-      ...mockState.roots,
-      {
-        id,
-        name: id,
-        path: `./tasks/${id}`,
-        depth: 0,
-        role: payload.role,
-        status: 'PENDING',
-        goal: payload.goal,
-        branch: `agent/${id}`,
-        children: [],
-      },
-    ],
+  if (!res.ok) {
+    const msg = (await res.text()).trim();
+    throw new Error(msg || `リポジトリ設定の更新に失敗しました (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    repoUrl: string;
+    repoPath: string;
+    baseBranch: string;
   };
+  return {
+    repoUrl: data.repoUrl,
+    repoPath: data.repoPath,
+    baseBranch: data.baseBranch,
+  };
+}
+
+export async function createRootTask(payload: CreateRootTaskPayload): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch('/api/roots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    const id = payload.name.trim() || `root-${Date.now()}`;
+    mockState = {
+      ...mockState,
+      roots: [
+        ...mockState.roots,
+        {
+          id,
+          name: id,
+          path: `./tasks/${id}`,
+          depth: 0,
+          role: payload.role,
+          status: 'PENDING',
+          goal: payload.goal,
+          branch: `agent/${id}`,
+          repoUrl: payload.repoUrl,
+          repoPath: payload.repoPath,
+          baseBranch: payload.baseBranch,
+          children: [],
+        },
+      ],
+    };
+    return;
+  }
+  if (!res.ok) {
+    const msg = (await res.text()).trim();
+    throw new Error(msg || `タスクの起票に失敗しました (${res.status})`);
+  }
 }
 
 export async function fetchGitDiff(nodeId: string): Promise<string> {

@@ -2,11 +2,15 @@ package runner
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // WorktreeManager handles Git worktree creation, diffs, and merge-up operations.
@@ -63,6 +67,84 @@ func (m *WorktreeManager) InitRepo(repoPath, baseBranch string) (string, error) 
 	}
 
 	return absPath, nil
+}
+
+// CloneRepo clones repoURL into repoPath (checking out baseBranch if provided).
+// It returns the resolved absolute path and the checked-out branch name.
+func (m *WorktreeManager) CloneRepo(ctx context.Context, repoURL, repoPath, baseBranch string) (string, string, error) {
+	url := strings.TrimSpace(repoURL)
+	if url == "" {
+		return "", "", fmt.Errorf("repository URL is required")
+	}
+	if strings.HasPrefix(url, "-") {
+		return "", "", fmt.Errorf("invalid repository URL %q", url)
+	}
+	rawPath := strings.TrimSpace(repoPath)
+	if rawPath == "" {
+		return "", "", fmt.Errorf("destination path is required")
+	}
+	absPath, err := filepath.Abs(expandHome(rawPath))
+	if err != nil {
+		return "", "", fmt.Errorf("resolve repository path %q: %w", repoPath, err)
+	}
+	if _, err := os.Stat(filepath.Join(absPath, ".git")); err == nil {
+		return "", "", fmt.Errorf("git repository already exists at %s", absPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return "", "", fmt.Errorf("create parent directory for %s: %w", absPath, err)
+	}
+
+	cloneCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	branch := strings.TrimSpace(baseBranch)
+	var args []string
+	if branch != "" {
+		args = []string{"clone", "-b", branch, "--", url, absPath}
+	} else {
+		args = []string{"clone", "--", url, absPath}
+	}
+
+	cmd := exec.CommandContext(cloneCtx, "git", args...)
+	env := append([]string(nil), os.Environ()...)
+	env = append(env, "GIT_TERMINAL_PROMPT=0")
+	if os.Getenv("GIT_SSH_COMMAND") == "" {
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("git clone failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	// Detect the actual checked-out branch name.
+	detectedBranch := branch
+	headCmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+	headCmd.Dir = absPath
+	if headOut, headErr := headCmd.Output(); headErr == nil {
+		name := strings.TrimSpace(string(headOut))
+		if name != "" && name != "HEAD" {
+			detectedBranch = name
+		}
+	}
+	if detectedBranch == "" {
+		detectedBranch = "main"
+	}
+
+	return absPath, detectedBranch, nil
+}
+
+// WorktreeDirForRepo returns a stable worktree directory path scoped to both envKey and repoPath
+// so changing a task's repository never collides with an existing worktree directory.
+func WorktreeDirForRepo(tasksRoot, envKey, repoPath string) string {
+	base := strings.ReplaceAll(envKey, ":", "_")
+	cleanRepo := filepath.Clean(expandHome(strings.TrimSpace(repoPath)))
+	if cleanRepo == "" || cleanRepo == "." {
+		return filepath.Join(tasksRoot, ".worktrees", base)
+	}
+	sum := sha1.Sum([]byte(cleanRepo))
+	short := hex.EncodeToString(sum[:])[:8]
+	return filepath.Join(tasksRoot, ".worktrees", base+"_"+short)
 }
 
 func expandHome(p string) string {

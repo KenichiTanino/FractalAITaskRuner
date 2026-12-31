@@ -21,6 +21,9 @@ export interface TaskNode {
   status: NodeStatus;
   goal: string;
   branch?: string;
+  repoUrl?: string;
+  repoPath?: string;
+  baseBranch?: string;
   worktreePath?: string;
   waitingQuestion?: string;
   contextHistory?: string;
@@ -38,8 +41,16 @@ export interface CreateRootTaskPayload {
   name: string;
   goal: string;
   role: NodeRole;
+  repoUrl: string;
   repoPath: string;
   baseBranch: string;
+}
+
+export interface UpdateNodeRepoPayload {
+  repoUrl: string;
+  repoPath: string;
+  baseBranch: string;
+  clone: boolean;
 }
 
 export interface AddChildTaskPayload {

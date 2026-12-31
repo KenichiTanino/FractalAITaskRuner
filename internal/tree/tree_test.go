@@ -110,3 +110,54 @@ func TestUpdateGoal_PreservesOtherFields(t *testing.T) {
 		t.Errorf("other fields were altered: %+v", got)
 	}
 }
+
+func TestUpdateGitConfig_UpdatesAndPreservesOtherSections(t *testing.T) {
+	dir := t.TempDir()
+	if err := CreateNode(dir, TaskConfig{
+		Role:        "coding",
+		Environment: EnvironmentConfig{Mode: EnvIsolated},
+		Spec:        SpecConfig{Goal: "Repo update test"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add [git] section where none existed.
+	want := GitConfig{
+		RepoURL:    "https://github.com/example/app.git",
+		RepoPath:   "/tmp/work/app",
+		BaseBranch: "main",
+	}
+	if err := UpdateGitConfig(dir, want); err != nil {
+		t.Fatalf("UpdateGitConfig(add) failed: %v", err)
+	}
+	got, err := LoadTaskConfig(filepath.Join(dir, "task.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git != want {
+		t.Errorf("git mismatch after add: got %+v, want %+v", got.Git, want)
+	}
+	if got.Spec.Goal != "Repo update test" {
+		t.Errorf("goal altered: got %q", got.Spec.Goal)
+	}
+
+	// Replace existing [git] section.
+	want2 := GitConfig{
+		RepoURL:    "https://github.com/example/other.git",
+		RepoPath:   "/tmp/work/other",
+		BaseBranch: "develop",
+	}
+	if err := UpdateGitConfig(dir, want2); err != nil {
+		t.Fatalf("UpdateGitConfig(replace) failed: %v", err)
+	}
+	got2, err := LoadTaskConfig(filepath.Join(dir, "task.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Git != want2 {
+		t.Errorf("git mismatch after replace: got %+v, want %+v", got2.Git, want2)
+	}
+	if got2.Spec.Goal != "Repo update test" {
+		t.Errorf("goal altered after replace: got %q", got2.Spec.Goal)
+	}
+}

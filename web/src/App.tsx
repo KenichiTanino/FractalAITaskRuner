@@ -7,6 +7,7 @@ import {
   submitHumanAnswer,
   togglePauseSubtree,
   updateNodeGoal,
+  updateNodeRepo,
 } from './api/client';
 import { ConsolePane } from './components/ConsolePane';
 import { HeaderBar } from './components/HeaderBar';
@@ -200,6 +201,10 @@ export function App() {
                     }}
                     onUpdateGoal={async (id, goal) => {
                       await updateNodeGoal(id, goal);
+                      await refreshTree();
+                    }}
+                    onUpdateRepo={async (id, payload) => {
+                      await updateNodeRepo(id, payload);
                       await refreshTree();
                     }}
                     onSendChat={async (id, message) => {

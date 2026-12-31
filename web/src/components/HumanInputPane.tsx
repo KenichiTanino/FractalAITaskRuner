@@ -4,6 +4,8 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Download,
+  FolderGit2,
   GitBranch,
   History,
   Maximize2,
@@ -18,7 +20,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { AddChildTaskPayload, NodeRole, TaskNode } from '../types';
+import { AddChildTaskPayload, NodeRole, TaskNode, UpdateNodeRepoPayload } from '../types';
 
 interface ChatEntry {
   role: string;
@@ -63,6 +65,7 @@ interface HumanInputPaneProps {
   onOpenNewRoot: () => void;
   onSubmitAnswer: (nodeId: string, answer: string) => Promise<void>;
   onUpdateGoal: (nodeId: string, goal: string) => Promise<void>;
+  onUpdateRepo: (nodeId: string, payload: UpdateNodeRepoPayload) => Promise<void>;
   onSendChat: (nodeId: string, message: string) => Promise<void>;
   onTogglePause: (nodeId: string, pause: boolean) => Promise<void>;
   onAddChild: (payload: AddChildTaskPayload) => Promise<void>;
@@ -76,6 +79,7 @@ export function HumanInputPane({
   onOpenNewRoot,
   onSubmitAnswer,
   onUpdateGoal,
+  onUpdateRepo,
   onSendChat,
   onTogglePause,
   onAddChild,
@@ -90,6 +94,13 @@ export function HumanInputPane({
   const [goalDraft, setGoalDraft] = useState('');
   const [savingGoal, setSavingGoal] = useState(false);
   const [goalError, setGoalError] = useState<string | null>(null);
+  const [isEditingRepo, setIsEditingRepo] = useState(false);
+  const [repoUrlDraft, setRepoUrlDraft] = useState('');
+  const [repoPathDraft, setRepoPathDraft] = useState('');
+  const [baseBranchDraft, setBaseBranchDraft] = useState('');
+  const [savingRepo, setSavingRepo] = useState(false);
+  const [repoNotice, setRepoNotice] = useState<string | null>(null);
+  const [repoError, setRepoError] = useState<string | null>(null);
   const [chatNotice, setChatNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -100,7 +111,56 @@ export function HumanInputPane({
     setIsEditingGoal(false);
     setGoalDraft('');
     setGoalError(null);
+    setIsEditingRepo(false);
+    setRepoNotice(null);
+    setRepoError(null);
   }, [node?.id]);
+
+  const startEditRepo = () => {
+    if (!node) return;
+    setRepoUrlDraft(node.repoUrl ?? '');
+    setRepoPathDraft(node.repoPath ?? '');
+    setBaseBranchDraft(node.baseBranch ?? '');
+    setRepoNotice(null);
+    setRepoError(null);
+    setIsEditingRepo(true);
+  };
+
+  const cancelEditRepo = () => {
+    setIsEditingRepo(false);
+    setRepoError(null);
+  };
+
+  const saveRepo = async (clone: boolean) => {
+    if (!node || savingRepo) return;
+    if (clone && !repoUrlDraft.trim()) {
+      setRepoError('clone 元のリポジトリ URL を入力してください');
+      return;
+    }
+    setSavingRepo(true);
+    setRepoNotice(null);
+    setRepoError(null);
+    try {
+      await onUpdateRepo(node.id, {
+        repoUrl: repoUrlDraft.trim(),
+        repoPath: repoPathDraft.trim(),
+        baseBranch: baseBranchDraft.trim(),
+        clone,
+      });
+      setIsEditingRepo(false);
+      setRepoNotice(clone ? 'リポジトリを clone して設定しました。' : 'リポジトリ設定を保存しました。');
+    } catch (err) {
+      setRepoError(
+        err instanceof Error
+          ? err.message
+          : clone
+          ? 'リポジトリの clone に失敗しました。'
+          : 'リポジトリ設定の保存に失敗しました。'
+      );
+    } finally {
+      setSavingRepo(false);
+    }
+  };
 
   const startEditGoal = () => {
     if (!node) return;
@@ -269,6 +329,112 @@ export function HumanInputPane({
                   </button>
                 </div>
               </div>
+
+              {isEditingRepo ? (
+                <div className="space-y-2 rounded border border-slate-700 bg-slate-950/90 p-2.5">
+                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-slate-300">
+                    <FolderGit2 className="h-3.5 w-3.5 text-sky-400" />
+                    <span>リポジトリ設定 (1タスク1リポジトリ)</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div>
+                      <label className="mb-0.5 block font-mono text-[10px] text-slate-400">
+                        Repository URL (Clone 元)
+                      </label>
+                      <input
+                        type="text"
+                        value={repoUrlDraft}
+                        onChange={(e) => setRepoUrlDraft(e.target.value)}
+                        placeholder="https://github.com/user/repo.git"
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="mb-0.5 block font-mono text-[10px] text-slate-400">
+                          Repository Path (空なら自動割り当て)
+                        </label>
+                        <input
+                          type="text"
+                          value={repoPathDraft}
+                          onChange={(e) => setRepoPathDraft(e.target.value)}
+                          placeholder="./work/task-repo"
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-0.5 block font-mono text-[10px] text-slate-400">
+                          Base Branch
+                        </label>
+                        <input
+                          type="text"
+                          value={baseBranchDraft}
+                          onChange={(e) => setBaseBranchDraft(e.target.value)}
+                          placeholder="デフォルト"
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  {repoError && (
+                    <p className="font-mono text-[11px] text-rose-400 break-all">{repoError}</p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      disabled={savingRepo}
+                      onClick={cancelEditRepo}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      <X className="h-3 w-3" /> キャンセル
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingRepo}
+                      onClick={() => void saveRepo(false)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-100 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      <Check className="h-3 w-3" /> 設定を保存
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingRepo}
+                      onClick={() => void saveRepo(true)}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 font-mono text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                    >
+                      <Download className="h-3 w-3" />
+                      {savingRepo ? '処理中...' : 'Clone して設定'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-950/60 px-2.5 py-1.5 font-mono text-[11px]">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 text-slate-400">
+                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    {node.repoPath || node.repoUrl ? (
+                      <span className="truncate" title={`${node.repoUrl || ''} ${node.repoPath || ''}`.trim()}>
+                        <span className="text-slate-200">{node.repoPath || node.repoUrl}</span>
+                        {node.baseBranch && (
+                          <span className="ml-1.5 text-slate-500">({node.baseBranch})</span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="text-slate-500">リポジトリ未設定</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={startEditRepo}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] text-slate-300 transition hover:bg-slate-700 hover:text-sky-300"
+                  >
+                    <Pencil className="h-2.5 w-2.5" />
+                    {node.repoPath || node.repoUrl ? 'リポジトリ変更' : 'Clone / 設定'}
+                  </button>
+                </div>
+              )}
+              {repoNotice && !isEditingRepo && (
+                <p className="font-mono text-[11px] text-emerald-400">{repoNotice}</p>
+              )}
 
               {isEditingGoal ? (
                 <div className="space-y-1.5">

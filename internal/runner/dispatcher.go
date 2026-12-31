@@ -370,7 +370,7 @@ func (d *Dispatcher) resolveWorkDir(roots []*tree.Node, node *tree.Node) string 
 	workDir := node.Path
 	if repoPath != "" {
 		baseBranch := findBaseBranch(roots, node)
-		wtDir := filepath.Join(d.tasksRoot, ".worktrees", strings.ReplaceAll(node.ResolvedEnvKey, ":", "_"))
+		wtDir := WorktreeDirForRepo(d.tasksRoot, node.ResolvedEnvKey, repoPath)
 		if err := d.wt.EnsureWorktree(repoPath, baseBranch, node.Branch, wtDir); err == nil {
 			workDir = wtDir
 		} else {
@@ -514,13 +514,36 @@ func (d *Dispatcher) AddChild(parentID, name, role, goal string) error {
 	})
 }
 
-func (d *Dispatcher) CreateRoot(name, role, goal, repoPath, baseBranch string) error {
+func (d *Dispatcher) CreateRoot(name, role, goal, repoURL, repoPath, baseBranch string) error {
+	cleanURL := strings.TrimSpace(repoURL)
+	cleanPath := strings.TrimSpace(repoPath)
+	cleanBranch := strings.TrimSpace(baseBranch)
+
+	if cleanURL != "" {
+		if cleanPath == "" {
+			cleanPath = d.defaultClonePath(name)
+		} else if abs, err := filepath.Abs(expandHome(cleanPath)); err == nil {
+			cleanPath = abs
+		}
+		if _, err := os.Stat(filepath.Join(cleanPath, ".git")); os.IsNotExist(err) {
+			absPath, detectedBranch, err := d.wt.CloneRepo(d.getBaseCtx(), cleanURL, cleanPath, cleanBranch)
+			if err != nil {
+				return err
+			}
+			cleanPath = absPath
+			if cleanBranch == "" {
+				cleanBranch = detectedBranch
+			}
+		}
+	}
+
 	rootDir := filepath.Join(d.tasksRoot, name)
 	return tree.CreateNode(rootDir, tree.TaskConfig{
 		Role: role,
 		Git: tree.GitConfig{
-			RepoPath:   repoPath,
-			BaseBranch: baseBranch,
+			RepoURL:    cleanURL,
+			RepoPath:   cleanPath,
+			BaseBranch: cleanBranch,
 		},
 		Environment: tree.EnvironmentConfig{
 			Mode: tree.EnvIsolated,
@@ -533,6 +556,95 @@ func (d *Dispatcher) CreateRoot(name, role, goal, repoPath, baseBranch string) e
 
 func (d *Dispatcher) CreateRepo(repoPath, baseBranch string) (string, error) {
 	return d.wt.InitRepo(repoPath, baseBranch)
+}
+
+func (d *Dispatcher) CloneRepo(ctx context.Context, repoURL, repoPath, baseBranch, taskName string) (string, string, error) {
+	dest := strings.TrimSpace(repoPath)
+	if dest == "" {
+		dest = d.defaultClonePath(taskName)
+	}
+	return d.wt.CloneRepo(ctx, repoURL, dest, baseBranch)
+}
+
+func (d *Dispatcher) UpdateNodeRepo(ctx context.Context, nodeID, repoURL, repoPath, baseBranch string, doClone bool) (tree.GitConfig, error) {
+	cleanURL := strings.TrimSpace(repoURL)
+	cleanPath := strings.TrimSpace(repoPath)
+	cleanBranch := strings.TrimSpace(baseBranch)
+
+	roots, err := tree.ScanTree(d.tasksRoot, d.activeNodeIDs())
+	if err != nil {
+		return tree.GitConfig{}, err
+	}
+	node := findNodeByID(roots, nodeID)
+	if node == nil {
+		return tree.GitConfig{}, fmt.Errorf("node %q not found", nodeID)
+	}
+
+	if doClone {
+		if cleanURL == "" {
+			return tree.GitConfig{}, fmt.Errorf("repository URL is required to clone")
+		}
+		if cleanPath == "" {
+			cleanPath = d.defaultClonePath(nodeID)
+		}
+		absPath, detectedBranch, err := d.wt.CloneRepo(ctx, cleanURL, cleanPath, cleanBranch)
+		if err != nil {
+			return tree.GitConfig{}, err
+		}
+		cleanPath = absPath
+		if cleanBranch == "" {
+			cleanBranch = detectedBranch
+		}
+	} else if cleanPath != "" {
+		if abs, err := filepath.Abs(expandHome(cleanPath)); err == nil {
+			cleanPath = abs
+		}
+	}
+
+	gitCfg := tree.GitConfig{
+		RepoURL:    cleanURL,
+		RepoPath:   cleanPath,
+		BaseBranch: cleanBranch,
+	}
+	nodeDir := filepath.Join(d.tasksRoot, filepath.FromSlash(nodeID))
+	if err := tree.UpdateGitConfig(nodeDir, gitCfg); err != nil {
+		return tree.GitConfig{}, err
+	}
+
+	// Invalidate cached workdir so subsequent runs and git diff use the new repository.
+	d.mu.Lock()
+	delete(d.envDirs, node.ResolvedEnvKey)
+	d.mu.Unlock()
+
+	return gitCfg, nil
+}
+
+func (d *Dispatcher) getBaseCtx() context.Context {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.baseCtx != nil {
+		return d.baseCtx
+	}
+	return context.Background()
+}
+
+func (d *Dispatcher) defaultClonePath(nodeID string) string {
+	absTasks, err := filepath.Abs(d.tasksRoot)
+	if err != nil {
+		absTasks = d.tasksRoot
+	}
+	return filepath.Join(filepath.Dir(absTasks), "work", sanitizeRepoDirName(nodeID))
+}
+
+func sanitizeRepoDirName(id string) string {
+	s := strings.TrimSpace(id)
+	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "..", "_", " ", "_")
+	s = replacer.Replace(s)
+	s = strings.Trim(s, "._")
+	if s == "" {
+		return "task-repo"
+	}
+	return s
 }
 
 func (d *Dispatcher) SetTakeOver(nodeID string, takeOver bool) error {

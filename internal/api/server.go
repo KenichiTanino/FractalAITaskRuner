@@ -28,6 +28,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/tree", s.handleTree)
 	mux.HandleFunc("/api/repos", s.handleRepos)
+	mux.HandleFunc("/api/repos/clone", s.handleRepoClone)
 	mux.HandleFunc("/api/roots", s.handleRoots)
 	mux.HandleFunc("/api/nodes/", s.handleNodes)
 	mux.HandleFunc("/ws/pty/", s.handlePTYWS)
@@ -80,6 +81,41 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleRepoClone(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		RepoURL    string `json:"repoUrl"`
+		RepoPath   string `json:"repoPath"`
+		BaseBranch string `json:"baseBranch"`
+		TaskName   string `json:"taskName"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.RepoURL) == "" {
+		http.Error(w, "repository URL is required", http.StatusBadRequest)
+		return
+	}
+	absPath, branch, err := s.dispatcher.CloneRepo(r.Context(), req.RepoURL, req.RepoPath, req.BaseBranch, req.TaskName)
+	if err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":         true,
+		"repoPath":   absPath,
+		"baseBranch": branch,
+	})
+}
+
 func (s *Server) handleRoots(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -89,6 +125,7 @@ func (s *Server) handleRoots(w http.ResponseWriter, r *http.Request) {
 		Name       string `json:"name"`
 		Goal       string `json:"goal"`
 		Role       string `json:"role"`
+		RepoURL    string `json:"repoUrl"`
 		RepoPath   string `json:"repoPath"`
 		BaseBranch string `json:"baseBranch"`
 	}
@@ -96,7 +133,11 @@ func (s *Server) handleRoots(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := s.dispatcher.CreateRoot(req.Name, req.Role, req.Goal, req.RepoPath, req.BaseBranch); err != nil {
+	if err := s.dispatcher.CreateRoot(req.Name, req.Role, req.Goal, req.RepoURL, req.RepoPath, req.BaseBranch); err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -126,6 +167,38 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+
+	case strings.HasSuffix(trimmed, "/repo") && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+		nodeID, err := unescapeNodeID(strings.TrimSuffix(trimmed, "/repo"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			RepoURL    string `json:"repoUrl"`
+			RepoPath   string `json:"repoPath"`
+			BaseBranch string `json:"baseBranch"`
+			Clone      bool   `json:"clone"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gitCfg, err := s.dispatcher.UpdateNodeRepo(r.Context(), nodeID, req.RepoURL, req.RepoPath, req.BaseBranch, req.Clone)
+		if err != nil {
+			if strings.Contains(err.Error(), "already exists") {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"repoUrl":    gitCfg.RepoURL,
+			"repoPath":   gitCfg.RepoPath,
+			"baseBranch": gitCfg.BaseBranch,
+		})
 
 	case strings.HasSuffix(trimmed, "/goal") && (r.Method == http.MethodPost || r.Method == http.MethodPut):
 		nodeID, err := unescapeNodeID(strings.TrimSuffix(trimmed, "/goal"))

@@ -45,6 +45,7 @@ type TaskConfig struct {
 }
 
 type GitConfig struct {
+	RepoURL    string `json:"repoUrl"`
 	RepoPath   string `json:"repoPath"`
 	BaseBranch string `json:"baseBranch"`
 }
@@ -82,6 +83,9 @@ type Node struct {
 	Status          Status     `json:"status"`
 	Goal            string     `json:"goal"`
 	Branch          string     `json:"branch,omitempty"`
+	RepoURL         string     `json:"repoUrl,omitempty"`
+	RepoPath        string     `json:"repoPath,omitempty"`
+	BaseBranch      string     `json:"baseBranch,omitempty"`
 	WorktreePath    string     `json:"worktreePath,omitempty"`
 	WaitingQuestion string     `json:"waitingQuestion,omitempty"`
 	ContextHistory  string     `json:"contextHistory,omitempty"`
@@ -184,6 +188,9 @@ func scanNode(
 		Status:         status,
 		Goal:           cfg.Spec.Goal,
 		Branch:         "agent/" + id,
+		RepoURL:        cfg.Git.RepoURL,
+		RepoPath:       cfg.Git.RepoPath,
+		BaseBranch:     cfg.Git.BaseBranch,
 		Config:         cfg,
 		ResolvedEnvKey: envKey,
 		Children:       []*Node{},
@@ -317,6 +324,99 @@ func UpdateGoal(nodeDir, goal string) error {
 	return nil
 }
 
+// UpdateGitConfig updates [git] fields in task.toml while preserving all other sections and comments.
+func UpdateGitConfig(nodeDir string, gitCfg GitConfig) error {
+	cfgPath := filepath.Join(nodeDir, "task.toml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return fmt.Errorf("read task config %s: %w", cfgPath, err)
+	}
+	updated := replaceTOMLGitSection(string(data), gitCfg)
+	if err := os.WriteFile(cfgPath, []byte(updated), 0o644); err != nil {
+		return fmt.Errorf("write task config %s: %w", cfgPath, err)
+	}
+	return nil
+}
+
+func replaceTOMLGitSection(content string, gitCfg GitConfig) string {
+	eol := "\n"
+	if strings.Contains(content, "\r\n") {
+		eol = "\r\n"
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	var gitLines []string
+	if gitCfg.RepoURL != "" {
+		gitLines = append(gitLines, fmt.Sprintf("repo_url = %q", gitCfg.RepoURL))
+	}
+	if gitCfg.RepoPath != "" {
+		gitLines = append(gitLines, fmt.Sprintf("repo_path = %q", gitCfg.RepoPath))
+	}
+	if gitCfg.BaseBranch != "" {
+		gitLines = append(gitLines, fmt.Sprintf("base_branch = %q", gitCfg.BaseBranch))
+	}
+
+	sectionStart := -1
+	sectionEnd := len(lines)
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(stripComment(line))
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			if sectionStart >= 0 {
+				sectionEnd = i
+				break
+			}
+			if sec == "git" {
+				sectionStart = i
+			}
+		}
+	}
+
+	if sectionStart >= 0 {
+		// Preserve non-git-key lines (e.g. comments) only if needed, otherwise rebuild [git] cleanly.
+		var kept []string
+		for _, line := range lines[sectionStart+1 : sectionEnd] {
+			trimmed := strings.TrimSpace(stripComment(line))
+			if trimmed == "" {
+				continue
+			}
+			if key, _, ok := strings.Cut(trimmed, "="); ok {
+				k := strings.TrimSpace(key)
+				if k == "repo_url" || k == "repo_path" || k == "base_branch" {
+					continue
+				}
+			}
+			kept = append(kept, line)
+		}
+
+		out := make([]string, 0, len(lines)+len(gitLines)+2)
+		out = append(out, lines[:sectionStart]...)
+		if len(gitLines) > 0 || len(kept) > 0 {
+			out = append(out, "[git]")
+			out = append(out, gitLines...)
+			out = append(out, kept...)
+			out = append(out, "")
+		}
+		out = append(out, lines[sectionEnd:]...)
+		return strings.Join(out, eol)
+	}
+
+	if len(gitLines) == 0 {
+		return content
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > 0 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, "[git]")
+	lines = append(lines, gitLines...)
+	lines = append(lines, "")
+	return strings.Join(lines, eol)
+}
+
 func replaceTOMLSpecGoal(content, goal string) string {
 	eol := "\n"
 	if strings.Contains(content, "\r\n") {
@@ -415,8 +515,11 @@ func CreateNode(dir string, cfg TaskConfig) error {
 	fmt.Fprintf(&b, "execution_mode = %q\n", firstNonEmpty(cfg.ExecutionMode, "parallel"))
 	fmt.Fprintf(&b, "auto_decompose = %v\n\n", cfg.AutoDecompose)
 
-	if cfg.Git.RepoPath != "" || cfg.Git.BaseBranch != "" {
+	if cfg.Git.RepoURL != "" || cfg.Git.RepoPath != "" || cfg.Git.BaseBranch != "" {
 		b.WriteString("[git]\n")
+		if cfg.Git.RepoURL != "" {
+			fmt.Fprintf(&b, "repo_url = %q\n", cfg.Git.RepoURL)
+		}
 		if cfg.Git.RepoPath != "" {
 			fmt.Fprintf(&b, "repo_path = %q\n", cfg.Git.RepoPath)
 		}
@@ -517,6 +620,12 @@ func applyTaskField(cfg *TaskConfig, section, key, rawVal string) error {
 		}
 	case "git":
 		switch key {
+		case "repo_url":
+			v, err := parseString(rawVal)
+			if err != nil {
+				return err
+			}
+			cfg.Git.RepoURL = v
 		case "repo_path":
 			v, err := parseString(rawVal)
 			if err != nil {

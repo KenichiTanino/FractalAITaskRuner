@@ -61,7 +61,7 @@ func TestDispatcher_SnapshotNestedDoesNotDeadlock(t *testing.T) {
 	cfg := config.DefaultEnvConfig()
 	d := NewDispatcher(tasksRoot, cfg, runtime.NewLocalRuntime())
 
-	if err := d.CreateRoot("root-1", "planner", "Root goal", "", "main"); err != nil {
+	if err := d.CreateRoot("root-1", "planner", "Root goal", "", "", "main"); err != nil {
 		t.Fatalf("CreateRoot failed: %v", err)
 	}
 	if err := d.AddChild("root-1", "child-1", "coding", "Child goal"); err != nil {
@@ -111,7 +111,7 @@ func TestDispatcher_SendChatSavesHumanAndAssistantToChatMD(t *testing.T) {
 	}
 
 	d := NewDispatcher(tasksRoot, cfg, runtime.NewLocalRuntime())
-	if err := d.CreateRoot("task-1", "coding", "Initial goal", "", "main"); err != nil {
+	if err := d.CreateRoot("task-1", "coding", "Initial goal", "", "", "main"); err != nil {
 		t.Fatalf("CreateRoot failed: %v", err)
 	}
 
@@ -166,7 +166,7 @@ func TestDispatcher_WorkerErrorStopsRetryLoop(t *testing.T) {
 	}
 
 	d := NewDispatcher(tasksRoot, cfg, runtime.NewLocalRuntime())
-	if err := d.CreateRoot("fail-1", "coding", "Should fail once", "", "main"); err != nil {
+	if err := d.CreateRoot("fail-1", "coding", "Should fail once", "", "", "main"); err != nil {
 		t.Fatalf("CreateRoot failed: %v", err)
 	}
 
@@ -206,7 +206,7 @@ func TestDispatcher_SendChatForceStopsStubbornWorker(t *testing.T) {
 	}
 
 	d := NewDispatcher(tasksRoot, cfg, runtime.NewLocalRuntime())
-	if err := d.CreateRoot("stubborn-1", "coding", "First run", "", "main"); err != nil {
+	if err := d.CreateRoot("stubborn-1", "coding", "First run", "", "", "main"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -229,4 +229,67 @@ func TestDispatcher_SendChatForceStopsStubbornWorker(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected second worker to run after force-stopping stubborn first worker")
+}
+
+func TestDispatcher_UpdateNodeRepoClonesAndClearsCache(t *testing.T) {
+	base := t.TempDir()
+	tasksRoot := filepath.Join(base, "tasks")
+	src1 := filepath.Join(base, "src1")
+	src2 := filepath.Join(base, "src2")
+
+	cfg := config.DefaultEnvConfig()
+	d := NewDispatcher(tasksRoot, cfg, runtime.NewLocalRuntime())
+
+	if _, err := d.CreateRepo(src1, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateRepo(src2, "develop"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create root task without repo, then clone src1 onto it.
+	if err := d.CreateRoot("task-repo", "coding", "Clone per task", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	git1, err := d.UpdateNodeRepo(context.Background(), "task-repo", src1, "", "", true)
+	if err != nil {
+		t.Fatalf("UpdateNodeRepo(clone src1) failed: %v", err)
+	}
+	if git1.BaseBranch != "main" || git1.RepoPath == "" {
+		t.Fatalf("unexpected git1: %+v", git1)
+	}
+	if _, err := os.Stat(filepath.Join(git1.RepoPath, ".git")); err != nil {
+		t.Fatalf("expected cloned .git at %s: %v", git1.RepoPath, err)
+	}
+
+	// Populate envDirs cache as if a session had run.
+	d.mu.Lock()
+	d.envDirs["isolated:task-repo"] = "/old/worktree"
+	d.mu.Unlock()
+
+	// Change repo to src2 cloned at an explicit new path.
+	dest2 := filepath.Join(base, "work", "task-repo-2")
+	git2, err := d.UpdateNodeRepo(context.Background(), "task-repo", src2, dest2, "", true)
+	if err != nil {
+		t.Fatalf("UpdateNodeRepo(clone src2) failed: %v", err)
+	}
+	if git2.RepoPath != dest2 || git2.BaseBranch != "develop" {
+		t.Fatalf("unexpected git2: %+v", git2)
+	}
+
+	d.mu.Lock()
+	_, stillCached := d.envDirs["isolated:task-repo"]
+	d.mu.Unlock()
+	if stillCached {
+		t.Fatalf("expected cached envDir to be invalidated after repo update")
+	}
+
+	// Verify Snapshot exposes updated repo fields.
+	snap, err := d.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Roots) != 1 || snap.Roots[0].RepoPath != dest2 || snap.Roots[0].BaseBranch != "develop" || snap.Roots[0].RepoURL != src2 {
+		t.Fatalf("unexpected snapshot root git fields: %+v", snap.Roots)
+	}
 }
